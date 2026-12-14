@@ -22,13 +22,14 @@ brings four affiliate networks into **one data model and one dashboard**, runs a
 6. [Data model and normalisation](#data-model-and-normalisation)
 7. [Affiliate CRM: matching the same partner across networks](#affiliate-crm-matching-the-same-partner-across-networks)
 8. [Affiliate Discovery and prospect scoring](#affiliate-discovery-and-prospect-scoring)
-9. [Alerts and monitoring](#alerts-and-monitoring)
-10. [Reliability](#reliability)
-11. [Security](#security)
-12. [Challenges and what I learned](#challenges-and-what-i-learned)
-13. [What I would improve next](#what-i-would-improve-next)
-14. [Tech stack](#tech-stack)
-15. [Demo](#demo)
+9. [Site health checks for existing partners](#site-health-checks-for-existing-partners)
+10. [Alerts and monitoring](#alerts-and-monitoring)
+11. [Reliability](#reliability)
+12. [Security](#security)
+13. [Challenges and what I learned](#challenges-and-what-i-learned)
+14. [What I would improve next](#what-i-would-improve-next)
+15. [Tech stack](#tech-stack)
+16. [Demo](#demo)
 
 ---
 
@@ -55,8 +56,9 @@ Webgains**. Before this tool:
 | **Performance dashboards** | Daily revenue, commission, clicks and conversions per brand, per network and per publisher, with charts and CSV export. |
 | **Publisher information** | All partners of each brand, with their websites, countries, promotional types and contact details (from the networks' partner profiles). |
 | **Affiliate Discovery** | Finds new potential partners in each network's marketplace and gives each one a quality score. |
-| **Affiliate CRM** | One card per real-world partner, even when they appear on several networks under slightly different names. |
-| **Alerts** | Warns the team about revenue drops and failed syncs, in the app, by email or by webhook. |
+| **Affiliate CRM** | One card per real-world partner, even when they appear on several networks under slightly different names. Partners can be tagged (VIP, Needs Contact, Priority, Watch, Inactive) and filtered by tag. |
+| **Site health checks** | Re-checks the websites of existing partners every week and flags the ones that have really gone dead or been parked. |
+| **Alerts** | Warns the team about revenue drops, failed syncs and dead partner sites, in the app, by email or by webhook. Clicking an alert opens the exact place where the problem is. |
 | **Nightly Full Sync** | All of the above is refreshed automatically every night. |
 
 ---
@@ -151,6 +153,12 @@ Main tables (SQLite):
 | CRM tables | One record per real-world partner, linked to their identities on each network. |
 | `change_events` | Alerts shown in the app. |
 
+**Cleaning scraped data.** Text read from web pages picks up page "chrome": filter buttons,
+menu items, table headers and placeholders such as `N/A` end up looking like real values. One
+shared sanitizer, with a few rules per network, removes them both when a profile is stored and
+when it is read, so old rows are shown clean without rewriting the database. Free text such as
+descriptions is only stripped of exact placeholders, never of real prose.
+
 **Normalisation.** Each network has its own status names (for example "approved", "locked",
 "confirmed", "reversed"). They are mapped to three canonical statuses: `pending`, `approved`,
 `declined`. All timestamps are converted to **UTC**, and amounts are converted to major units with
@@ -176,6 +184,14 @@ CRM links these identities in two passes:
    suggestions. To avoid comparing every name with every other name, only names in the same
    first-letter bucket are compared.
 
+**Where the domains come from.** The network APIs often return no website for a partner, or a
+placeholder such as `http://`. The CRM therefore also takes domains from the scraped partner
+profiles on every network, which filled in hundreds of missing domains and produced new,
+correct suggestions. One catch: many partners list a **shared platform** instead of their own
+site (link-in-bio pages, social networks, URL shorteners, free blog hosts). Two unrelated
+partners with the same link-in-bio domain are not the same partner, so these platforms are on a
+blocklist and never count as a domain match.
+
 **A person approves every match.** A wrong automatic merge would corrupt the data, so the tool
 only *suggests* matches and the team confirms them.
 
@@ -198,6 +214,28 @@ fake. Checks run with limited concurrency (3 at a time) so the tool does not ove
 
 ---
 
+## Site health checks for existing partners
+
+Partners that already work with a brand can disappear: the domain expires, or the site turns into
+a parked "domain for sale" page. Once a week (or on demand) the tool re-checks their websites and
+flags the dead ones.
+
+The first version reused the prospect score above, and it **flagged live sites**. The reasons
+were instructive:
+
+- the prospect score rewards profile details (email, description, social links) that are never
+  available for existing partners, so they started far behind;
+- a single slow response counted as "unreachable";
+- some sites block requests that present an outdated browser identity and answer with an error.
+
+The check is now built only on **clear evidence**. A site is flagged when its domain no longer
+resolves, its homepage returns `404`/`410`, or it matches a known parked-page template. Bot blocks
+(`403`/`429`/`5xx`), timeouts and certificate errors are reported as *uncertain*, never as dead.
+Failed requests are retried with different browser identities and a longer timeout. Flagged
+sites are re-checked on every run, so a flag clears by itself when the site comes back.
+
+---
+
 ## Alerts and monitoring
 
 - **Revenue drop:** if a brand's revenue in the last 7 days is **≤ 20 %** of the previous 7 days
@@ -206,8 +244,12 @@ fake. Checks run with limited concurrency (3 at a time) so the tool does not ove
 - **Sync failures:** any failed Full Sync step creates an alert naming the brand and the step.
 - **Missed run watchdog:** if the nightly sync did not start (after a 90-minute grace period),
   an alert is raised.
+- **Dead partner sites:** a partner whose website newly fails the health check raises an alert.
 - **Delivery:** alerts bell in the app, and optionally **email** (SMTP via `nodemailer`) and a
   **webhook**.
+- **Alerts lead to the problem:** clicking an alert opens the right page. A dead-site alert opens
+  the CRM, finds that partner and highlights their card; a sync error opens the scheduler page; a
+  revenue drop opens the performance dashboard.
 
 ---
 
@@ -244,6 +286,14 @@ fake. Checks run with limited concurrency (3 at a time) so the tool does not ove
   the automation until it expires.
 - **Long-running jobs.** Measuring each step showed that profile scraping dominated the nightly
   run; skipping recently scraped profiles cut that work to only new or outdated partners.
+- **Scraped data is noisy.** Buttons, menus and table headers leak into scraped values. Auditing
+  every stored profile per network, then cleaning on both write and read, fixed the data without
+  a risky bulk rewrite.
+- **False alarms cost trust.** A health check that flags live sites teaches the team to ignore
+  it. Flagging only on clear evidence, and reporting everything else as "uncertain", made the
+  flag worth acting on.
+- **Test on a copy first.** Changes to matching and validation were run against a copy of the
+  production database, and the before/after numbers were compared, before they touched real data.
 
 ## What I would improve next
 
