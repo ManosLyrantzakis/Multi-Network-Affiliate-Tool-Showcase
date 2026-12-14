@@ -295,12 +295,6 @@ sites are re-checked on every run, so a flag clears by itself when the site come
 - **Test on a copy first.** Changes to matching and validation were run against a copy of the
   production database, and the before/after numbers were compared, before they touched real data.
 
-## What I would improve next
-
-- More **automated tests**, especially for the normalisation mappings and the CRM matching.
-- A **job queue** so long Playwright jobs run in separate workers instead of inside the API process.
-- **PostgreSQL** and deployment to a server instead of an office PC, if more teams start using it.
-- **Docker** for a one-command setup.
 
 ---
 
